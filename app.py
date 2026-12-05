@@ -39,8 +39,8 @@ SWEEPS = {
     "Clay": ("#F6F1EB", "#D9CFC4"), "Mint": ("#EAF7F0", "#B6DEC9"), "Coral": ("#FFE3D8", "#FF9C80"),
     "Sky": ("#EEF4FF", "#BCD0F5"), "Stone": ("#F2F2F0", "#C9C9C4"), "Night": ("#2E3139", "#0E0F11"),
 }
-BACKDROPS = {"White": "white", "Studio sweep": "studio", "Solid colour": "color", "Gradient": "gradient",
-             "Blurred original": "blur", "Your photo": "photo", "Transparent": "transparent"}
+BACKDROPS = {"White": "white", "Sweep": "studio", "Colour": "color", "Gradient": "gradient",
+             "Blur": "blur", "Photo": "photo", "Transparent": "transparent"}
 SHADOWS = {"None": "none", "Contact": "contact", "Drop": "drop", "Reflection": "reflection"}
 
 st.markdown(
@@ -177,7 +177,7 @@ def original_image(data: bytes) -> Image.Image:
 def mask_image(data: bytes) -> Image.Image:
     img = original_image(data)
     mask = core.mask_from_alpha(img)
-    return mask if mask is not None else core.predict_mask(model_session(), img)
+    return mask if mask is not None else core.predict_mask_precise(model_session(), img)
 
 
 def needs_model(data: bytes) -> bool:
@@ -246,7 +246,7 @@ def get_cutout(data: bytes) -> bool:
     if needs_model(data):
         if not ensure_model():
             return False
-        with st.spinner("Cutting out the product…"):
+        with st.spinner("Cutting out the product (three passes for clean edges)…"):
             mask_image(data)
     return True
 
@@ -275,7 +275,7 @@ def look_controls(prefix: str, full: bool = True) -> tuple[dict, str, bytes | No
         size = (int(w), int(h))
 
     label("Backdrop")
-    default_bg = {"white": "White", "studio": "Studio sweep"}.get(p["bg"], "White")
+    default_bg = {"white": "White", "studio": "Sweep"}.get(p["bg"], "White")
     bg_name = st.pills("Backdrop", list(BACKDROPS), default=default_bg, key=f"{k}_bg", label_visibility="collapsed") or default_bg
     bg = BACKDROPS[bg_name]
     color, color2, photo = "#FFFFFF", "#E5E7EB", None
@@ -368,7 +368,7 @@ def hero_html() -> str:
 .raw img{width:100%;height:100%;object-fit:cover;display:block}
 .after{background:radial-gradient(circle at 50% 38%,#F6F1EB 0%,#D9CFC4 78%);clip-path:inset(0 0 0 45%)}
 .after .shadow{position:absolute;left:50%;bottom:11%;width:46%;height:6%;margin-left:-23%;border-radius:50%;background:radial-gradient(closest-side,rgba(0,0,0,.42),transparent);filter:blur(3px)}
-.after img{position:absolute;left:50%;bottom:13%;height:76%;transform:translateX(-50%);animation:turn 5s ease-in-out infinite;filter:drop-shadow(-6px 20px 16px rgba(0,0,0,.25))}
+.after img{position:absolute;left:50%;bottom:14%;height:66%;transform:translateX(-50%);animation:turn 5s ease-in-out infinite;filter:drop-shadow(-6px 20px 16px rgba(0,0,0,.25))}
 @keyframes turn{0%,100%{transform:translateX(-50%) rotateY(-16deg)}50%{transform:translateX(-50%) rotateY(16deg)}}
 .grid{position:absolute;inset:0;pointer-events:none;background-image:linear-gradient(rgba(255,255,255,.14) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.14) 1px,transparent 1px);background-size:33.33% 33.33%}
 .br{position:absolute;inset:-14px;pointer-events:none;transform:translateZ(50px)}
@@ -416,7 +416,7 @@ def render_home() -> None:
             """
 <div style="padding-top:1.6rem">
 <div class="sf-kicker">NO SIGN-UP · NO WATERMARK · FULL RESOLUTION</div>
-<h1 class="sf-h1">Point. Shoot.<br><span>Shelf it.</span></h1>
+<h1 class="sf-h1"><span style="color:#F4EFE9">Point. Shoot.</span><br><span style="color:#FF5B3A">Shelf it.</span></h1>
 <p class="sf-lead">Turn a phone photo into a listing photo. Shelfie cuts the product out, cleans the edges, adds a studio backdrop and shadow, and sizes it for Amazon, Etsy, Shopify, eBay or Instagram. Free, in your browser.</p>
 </div>""",
             unsafe_allow_html=True,
@@ -490,7 +490,13 @@ def tool_studio() -> None:
                         unsafe_allow_html=True)
             shown = {"Result": final, "Cutout": cut, "Original": original_image(data)}[view]
             st.image(preview(shown), use_container_width=True)
-            show_checks(core.check_listing(final, rules))
+            checks = core.check_listing(final, rules, core.placed_box(cut, settings))
+            sides = core.cut_off_sides(mask_image(data))
+            checks.append({"name": "Whole product in your photo", "ok": not sides,
+                           "detail": "The product is fully inside the photo you uploaded." if not sides else
+                           f"The product runs off the {' and '.join(sides)} edge of your photo, so that part is missing. "
+                           "Reshoot with a little space around it."})
+            show_checks(checks)
 
             base = core.stem(name)
             fmt = st.pills("Format", ["PNG", "JPG", "WEBP"], default="PNG", key="studio_fmt", label_visibility="collapsed") or "PNG"
@@ -554,12 +560,12 @@ def tool_batch() -> None:
             s = dict(settings)
             if auto:
                 s["enhance"] = core.auto_enhance(core.cut_rgba(original_image(data), mask_image(data), clean_edges=False))
-            _, final = core.render(original_image(data), mask_image(data), s, core.load_image(photo) if photo else None)
+            cut, final = core.render(original_image(data), mask_image(data), s, core.load_image(photo) if photo else None)
             out = core.to_bytes(final, fmt)
             name = f"{core.stem(up.name)}_shelfie.{fmt.lower()}"
             items.append((name, out))
             thumb = preview(final, 420)
-            checks = core.check_listing(final, rules)
+            checks = core.check_listing(final, rules, core.placed_box(cut, s))
             results.append({"name": name, "thumb": thumb, "ok": all(c["ok"] for c in checks),
                             "fails": [c["name"] for c in checks if not c["ok"]]})
         bar.empty()
