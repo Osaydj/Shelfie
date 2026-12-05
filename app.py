@@ -71,7 +71,7 @@ html, body, [data-testid="stAppViewContainer"], [data-testid="stMarkdownContaine
 .sf-kicker { font-family:'JetBrains Mono', monospace; font-size:.75rem; letter-spacing:.14em; color:var(--coral2); margin-bottom:1rem; }
 h1.sf-h1, .sf-h1 { font-family:'Space Grotesk', sans-serif !important; font-size:clamp(2.6rem,5.4vw,4.3rem) !important; line-height:.98 !important;
   letter-spacing:-.035em; font-weight:700 !important; color:var(--text) !important; margin:0 0 1.1rem; padding:0 !important; }
-.sf-h1 span { color:var(--coral) !important; }
+.sf-h1 .hl { color:var(--coral) !important; }
 h1.sf-tool { font-family:'Space Grotesk', sans-serif !important; font-size:2.4rem !important; letter-spacing:-.03em; font-weight:700 !important; padding:0 !important; margin:0 0 .3rem; }
 .sf-lead { font-size:1.08rem; line-height:1.6; color:var(--soft); margin:0 0 1.4rem; max-width:560px; }
 .sf-label { font-family:'JetBrains Mono', monospace; font-size:.72rem; letter-spacing:.12em; color:var(--muted); margin:.9rem 0 .35rem; text-transform:uppercase; }
@@ -416,7 +416,7 @@ def render_home() -> None:
             """
 <div style="padding-top:1.6rem">
 <div class="sf-kicker">NO SIGN-UP · NO WATERMARK · FULL RESOLUTION</div>
-<h1 class="sf-h1"><span style="color:#F4EFE9">Point. Shoot.</span><br><span style="color:#FF5B3A">Shelf it.</span></h1>
+<h1 class="sf-h1">Point. Shoot.<br><span class="hl">Shelf it.</span></h1>
 <p class="sf-lead">Turn a phone photo into a listing photo. Shelfie cuts the product out, cleans the edges, adds a studio backdrop and shadow, and sizes it for Amazon, Etsy, Shopify, eBay or Instagram. Free, in your browser.</p>
 </div>""",
             unsafe_allow_html=True,
