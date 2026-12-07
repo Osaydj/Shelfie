@@ -201,6 +201,33 @@ def cut_png(data: bytes, settings: str) -> bytes:
     return core.to_bytes(rendered(data, settings, None)[0], "PNG")
 
 
+@st.cache_data(show_spinner=False, max_entries=8)
+def colour_groups(data: bytes, settings: str) -> dict:
+    s = json.loads(settings)
+    s.pop("recolor", None)
+    s.pop("recolor_groups", None)
+    g = core.material_groups(core.make_cut(original_image(data), mask_image(data), s))
+    return {k: v for k, v in g.items() if k != "maps"}
+
+
+def group_picker(prefix: str, data: bytes, settings: dict) -> list[int]:
+    """Swatches of the product's colour groups; the user ticks which ones change colour."""
+    g = colour_groups(data, json.dumps(settings, sort_keys=True))
+    labels = []
+    for i, (n, sh) in enumerate(zip(g["names"], g["shares"])):
+        lab = f"{n} {sh:.0%}"
+        labels.append(lab if lab not in labels else f"{lab} ({i + 1})")
+    swatches = "".join(
+        f'<span style="display:inline-flex;align-items:center;gap:.4rem;margin:0 .9rem .3rem 0;font-size:.85rem;color:#D9D3CB">'
+        f'<span style="width:16px;height:16px;border-radius:4px;background:{c};border:1px solid #555"></span>{html.escape(l)}</span>'
+        for c, l in zip(g["colors"], labels))
+    st.markdown(f'<div class="sf-label">Parts to recolour</div><div>{swatches}</div>', unsafe_allow_html=True)
+    picked = st.pills("Parts to recolour", labels, selection_mode="multi", default=[labels[i] for i in g["auto"]],
+                      key=f"{prefix}_groups_{'_'.join(labels)}", label_visibility="collapsed") or []
+    st.caption("Shelfie picks the product's main colour. Tap to add or remove parts, like a label or a strap.")
+    return [labels.index(p) for p in picked]
+
+
 def checker_board(rgba: Image.Image) -> Image.Image:
     """Show transparency on a light checkerboard."""
     img = rgba.copy()
@@ -326,7 +353,7 @@ def look_controls(prefix: str, full: bool = True) -> tuple[dict, str, bytes | No
     return settings, p["rules"], photo
 
 
-def touchup_controls(prefix: str, data: bytes) -> dict:
+def touchup_controls(prefix: str, data: bytes, settings: dict) -> dict:
     out: dict = {}
     with st.expander("Touch-up"):
         auto = st.toggle("Auto touch-up", key=f"{prefix}_auto", help="Balances brightness, contrast and colour on the product only.")
@@ -348,7 +375,7 @@ def touchup_controls(prefix: str, data: bytes) -> dict:
             c1, c2 = st.columns(2)
             out["recolor"] = c1.color_picker("New colour", "#D93A2B", key=f"{prefix}_rcc")
             out["recolor_strength"] = c2.slider("Strength", 10, 100, 100, format="%d%%", key=f"{prefix}_rcs") / 100
-            st.caption("Works best on one-colour products. Labels and white or black details are kept.")
+            out["recolor_groups"] = group_picker(prefix, data, {**settings, **{k: v for k, v in out.items() if k == "enhance"}})
     return out
 
 
@@ -476,7 +503,7 @@ def tool_studio() -> None:
     left, right = st.columns([1, 1.25], gap="large")
     with left:
         settings, rules, photo = look_controls("studio")
-        settings.update(touchup_controls("studio", data))
+        settings.update(touchup_controls("studio", data, settings))
     key = json.dumps(settings, sort_keys=True)
     with st.spinner("Rendering…"):
         cut, final = rendered(data, key, photo)
@@ -606,8 +633,8 @@ def tool_variants() -> None:
         cols = st.columns(4)
         colors = [cols[i % 4].color_picker(f"Colour {i + 1}", DEFAULT_COLORS[i], key=f"var_c{i}") for i in range(n)]
         strength = st.slider("Strength", 10, 100, 100, format="%d%%", key="var_strength")
+        groups = group_picker("var", data, settings)
         keep = st.toggle("Include the original colour", value=True, key="var_keep")
-        st.caption("Works best on one-colour products. Labels, white and black details are kept.")
         fmt = st.pills("Format", ["PNG", "JPG", "WEBP"], default="PNG", key="var_fmt") or "PNG"
     jobs = ([("original", None)] if keep else []) + [(c.lstrip("#").lower(), c) for c in colors]
     with right:
@@ -615,7 +642,7 @@ def tool_variants() -> None:
         items = []
         with st.spinner("Painting the variants…"):
             for i, (tag, color) in enumerate(jobs):
-                s = {**settings, "recolor": color, "recolor_strength": strength / 100} if color else dict(settings)
+                s = {**settings, "recolor": color, "recolor_strength": strength / 100, "recolor_groups": groups} if color else dict(settings)
                 key = json.dumps(s, sort_keys=True)
                 final = rendered(data, key, photo)[1]
                 items.append((f"{core.stem(name)}_{tag}.{fmt.lower()}", encoded(data, key, photo, fmt)))

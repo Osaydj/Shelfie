@@ -256,8 +256,113 @@ def hex_rgb(value: str) -> tuple[int, int, int]:
     return tuple(int(value[i:i + 2], 16) for i in (0, 2, 4))
 
 
-def recolor(rgba: Image.Image, color: str, strength: float = 1.0, keep_details: bool = True) -> Image.Image:
-    """Tint the product to a new colour while keeping its shading and highlights."""
+COLOUR_NAMES = {
+    "Black": (25, 25, 25), "Grey": (128, 128, 128), "White": (240, 240, 240), "Red": (200, 40, 40),
+    "Orange": (235, 130, 40), "Yellow": (235, 205, 50), "Green": (50, 160, 80), "Teal": (60, 160, 150),
+    "Blue": (50, 100, 210), "Purple": (130, 70, 180), "Pink": (230, 120, 170), "Brown": (120, 75, 40),
+    "Beige": (215, 195, 160), "Maroon": (110, 25, 35), "Navy": (30, 40, 90),
+}
+
+
+def colour_name(rgb) -> str:
+    rgb = np.asarray(rgb, dtype=np.float32)
+    return min(COLOUR_NAMES, key=lambda n: float(((np.array(COLOUR_NAMES[n]) - rgb) ** 2).sum()))
+
+
+def material_groups(rgba: Image.Image, k: int = 4) -> dict:
+    """Split the product into its main colour groups (materials), ignoring shading and fine texture.
+
+    Returns {"colors": [hex], "names": [str], "shares": [0..1], "maps": HxWxk soft membership,
+    "auto": [indices of the main material]}. Groups are found on a slightly smoothed copy, so
+    knitted, woven or speckled surfaces stay one group.
+    """
+    alpha = np.asarray(rgba.getchannel("A")).astype(np.float32) / 255
+    inside = alpha > 0.5
+    h, w = alpha.shape
+    if inside.sum() < 50:
+        return {"colors": ["#808080"], "names": ["Product"], "shares": [1.0], "maps": np.ones((h, w, 1), np.float32), "auto": [0]}
+    r = max(1.5, max(rgba.size) * 0.006)
+    raw = np.asarray(rgba.convert("RGB")).astype(np.float32) / 255
+    smooth = np.asarray(rgba.convert("RGB").filter(ImageFilter.GaussianBlur(r))).astype(np.float32) / 255
+    lum = smooth @ np.array([0.299, 0.587, 0.114], dtype=np.float32)
+    # colour measured relative to brightness, so the shadowed and lit sides of one material match
+    hue = (smooth - lum[..., None]) / np.maximum(lum, 0.08)[..., None]
+    feat = np.concatenate([hue * 0.6, lum[..., None] * 0.35], -1)
+    pts = feat[inside]
+    rng = np.random.default_rng(0)
+    idx = rng.choice(len(pts), min(len(pts), 20000), replace=False)
+    sample = pts[idx]
+    centers = np.zeros((k, 4), np.float32)
+    centers[0] = np.median(sample, axis=0)
+    for i in range(1, k):
+        d = np.min(((sample[:, None, :] - centers[None, :i, :]) ** 2).sum(-1), axis=1)
+        centers[i] = sample[int(np.argmax(d))]
+    for _ in range(20):
+        lab = np.argmin(((sample[:, None, :] - centers[None]) ** 2).sum(-1), axis=1)
+        for i in range(k):
+            if (lab == i).any():
+                centers[i] = sample[lab == i].mean(0)
+    # drop tiny groups (under 3%) by merging them into the nearest group
+    counts = np.bincount(lab, minlength=k).astype(np.float32)
+    keep = [i for i in range(k) if counts[i] / counts.sum() >= 0.03] or [int(np.argmax(counts))]
+    centers = centers[keep]
+    d = np.sqrt(((feat[..., None, :] - centers[None, None]) ** 2).sum(-1))
+    soft = np.exp(-(d - d.min(-1, keepdims=True)) / 0.03)
+    soft = soft / soft.sum(-1, keepdims=True)
+    hard = soft.argmax(-1)
+    shares = [float((hard[inside] == i).mean()) for i in range(len(keep))]
+    order = np.argsort(shares)[::-1]
+    soft = soft[..., order]
+    shares = [shares[i] for i in order]
+    hard = np.argsort(order)[hard]
+    colors, names = [], []
+    for i in range(len(order)):
+        sel = inside & (hard == i)
+        c = np.median(raw[sel], axis=0) * 255 if sel.any() else np.array([128, 128, 128])
+        colors.append("#%02X%02X%02X" % tuple(int(v) for v in c))
+        names.append(colour_name(c))
+    # the main material: the biggest group plus any group of the same colour in different light
+    # the main material: the biggest group, plus groups that are the same colour in other light:
+    # same hue direction and similar strength, or both near-neutral with similar brightness
+    def hue_of(hexc):
+        rgb = np.array([int(hexc[j:j + 2], 16) for j in (1, 3, 5)], np.float32) / 255
+        l = float(rgb @ np.array([0.299, 0.587, 0.114], np.float32))
+        return (rgb - l) / max(l, 0.08), l
+    h0, l0 = hue_of(colors[0])
+    auto = [0]
+    for i in range(1, len(colors)):
+        hi, li = hue_of(colors[i])
+        n0, ni = float(np.linalg.norm(h0)), float(np.linalg.norm(hi))
+        if n0 < 0.3 and ni < 0.3:
+            same = abs(li - l0) < 0.3
+        else:
+            cos = float(h0 @ hi) / max(n0 * ni, 1e-6)
+            same = cos > 0.85 and max(n0, ni) / max(min(n0, ni), 1e-6) < 2.2
+        if same:
+            auto.append(i)
+    return {"colors": colors, "names": names, "shares": shares, "maps": soft.astype(np.float32), "auto": auto}
+
+
+def group_weight(rgba: Image.Image, groups: list[int] | None) -> np.ndarray:
+    """0..1 map of the chosen colour groups (None: the main material)."""
+    g = material_groups(rgba)
+    chosen = g["auto"] if groups is None else [i for i in groups if i < g["maps"].shape[-1]]
+    if not chosen:
+        return np.zeros(g["maps"].shape[:2], np.float32)
+    w = g["maps"][..., chosen].sum(-1)
+    return np.asarray(Image.fromarray((np.clip(w, 0, 1) * 255).astype(np.uint8), "L")
+                      .filter(ImageFilter.GaussianBlur(1.2))).astype(np.float32) / 255
+
+
+def recolor(rgba: Image.Image, color: str, strength: float = 1.0, groups: list[int] | None = None,
+            whole: bool = False) -> Image.Image:
+    """Give the product a new colour while keeping its shading, folds and highlights.
+
+    The product's typical brightness is mapped onto the new colour, and every pixel keeps its offset
+    from that typical brightness: darker than typical goes toward black, lighter goes toward white.
+    That works the same for black, white and coloured products, so a black item turns a believable
+    red instead of a neon one. Printed details (labels, logos) that are near-white or near-black are left as they are.
+    """
     alpha = rgba.getchannel("A")
     rgb = np.asarray(rgba.convert("RGB")).astype(np.float32) / 255
     a = np.asarray(alpha).astype(np.float32) / 255
@@ -265,18 +370,18 @@ def recolor(rgba: Image.Image, color: str, strength: float = 1.0, keep_details: 
     inside = a > 0.5
     ref = float(np.median(lum[inside])) if inside.any() else 0.5
     target = np.array(hex_rgb(color), dtype=np.float32) / 255
-    rel = lum / max(ref, 0.05)
-    tinted = np.clip(target[None, None, :] * rel[..., None], 0, 1)
-    # lift highlights toward white so the result keeps a natural sheen
-    hi = np.clip((lum - 0.85) / 0.15, 0, 1)[..., None]
-    tinted = tinted * (1 - hi) + hi
+    t_lum = float(0.299 * target[0] + 0.587 * target[1] + 0.114 * target[2])
+    t_lum = min(max(t_lum, 0.04), 0.96)
+    # map the typical brightness onto the new colour; darker parts scale toward black, lighter toward white
+    lo = t_lum * lum / max(ref, 1e-3)
+    hi = t_lum + (1 - t_lum) * (lum - ref) / max(1 - ref, 1e-3)
+    new_l = np.clip(np.where(lum <= ref, lo, hi), 0.0, 1.0)
+    below = target[None, None, :] * (new_l / t_lum)[..., None]
+    above = target[None, None, :] + (1 - target[None, None, :]) * ((new_l - t_lum) / (1 - t_lum))[..., None]
+    tinted = np.where((new_l <= t_lum)[..., None], below, above)
     weight = np.full(lum.shape, float(strength), dtype=np.float32)
-    if keep_details and ref > 0.3:
-        sat = rgb.max(axis=2) - rgb.min(axis=2)
-        flat = (sat < 0.06) & ((lum < 0.12) | (lum > 0.92))
-        weight = np.where(flat, weight * 0.15, weight)
-        weight = np.asarray(Image.fromarray((weight * 255).astype(np.uint8), "L")
-                            .filter(ImageFilter.GaussianBlur(1.5))).astype(np.float32) / 255
+    if not whole:
+        weight = weight * group_weight(rgba, groups)
     out = rgb * (1 - weight[..., None]) + tinted * weight[..., None]
     img = Image.fromarray((out * 255).clip(0, 255).astype(np.uint8), "RGB").convert("RGBA")
     img.putalpha(alpha)
@@ -564,12 +669,15 @@ DEFAULTS = {
     "size": (2000, 2000), "fill": 0.85, "position": "center", "bg": "white", "color": "#FFFFFF", "color2": "#E5E7EB",
     "shadow": "none", "shadow_strength": 0.45, "shadow_softness": 1.0,
     "shrink": 1, "feather": 1.0, "despill": 0.8, "enhance": None, "recolor": None, "recolor_strength": 1.0,
+    "recolor_groups": None,
 }
 
 
 def make_cut(original: Image.Image, mask: Image.Image, s: dict) -> Image.Image:
     """Cutout with edge clean-up, touch-ups and colour change applied, trimmed to the product."""
     s = {**DEFAULTS, **s}
+    if s["recolor_groups"] is not None:
+        s["recolor_groups"] = list(s["recolor_groups"])
     m = refine_mask(mask, int(s["shrink"]), float(s["feather"]))
     cut = cut_rgba(original, m)
     if s["despill"]:
@@ -578,7 +686,7 @@ def make_cut(original: Image.Image, mask: Image.Image, s: dict) -> Image.Image:
     if s["enhance"]:
         cut = enhance(cut, **s["enhance"])
     if s["recolor"]:
-        cut = recolor(cut, s["recolor"], float(s["recolor_strength"]))
+        cut = recolor(cut, s["recolor"], float(s["recolor_strength"]), s["recolor_groups"])
     return cut
 
 
