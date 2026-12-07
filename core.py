@@ -334,7 +334,7 @@ def material_groups(rgba: Image.Image, k: int = 4) -> dict:
         hi, li = hue_of(colors[i])
         n0, ni = float(np.linalg.norm(h0)), float(np.linalg.norm(hi))
         if n0 < 0.3 and ni < 0.3:
-            same = abs(li - l0) < 0.3
+            same = abs(li - l0) < 0.45
         else:
             cos = float(h0 @ hi) / max(n0 * ni, 1e-6)
             same = cos > 0.85 and max(n0, ni) / max(min(n0, ni), 1e-6) < 2.2

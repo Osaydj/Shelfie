@@ -213,10 +213,15 @@ def colour_groups(data: bytes, settings: str) -> dict:
 def group_picker(prefix: str, data: bytes, settings: dict) -> list[int]:
     """Swatches of the product's colour groups; the user ticks which ones change colour."""
     g = colour_groups(data, json.dumps(settings, sort_keys=True))
+    def shade(hexc: str) -> str:
+        r, gg, b = (int(hexc[j:j + 2], 16) for j in (1, 3, 5))
+        l = (0.299 * r + 0.587 * gg + 0.114 * b) / 255
+        return "deep" if l < 0.1 else "mid" if l < 0.35 else "light"
     labels = []
-    for i, (n, sh) in enumerate(zip(g["names"], g["shares"])):
-        lab = f"{n} {sh:.0%}"
-        labels.append(lab if lab not in labels else f"{lab} ({i + 1})")
+    for i, (n, sh, c) in enumerate(zip(g["names"], g["shares"], g["colors"])):
+        name = f"{n} ({shade(c)})" if g["names"].count(n) > 1 else n
+        lab = f"{name} · {sh:.0%}"
+        labels.append(lab if lab not in labels else f"{lab} #{i + 1}")
     swatches = "".join(
         f'<span style="display:inline-flex;align-items:center;gap:.4rem;margin:0 .9rem .3rem 0;font-size:.85rem;color:#D9D3CB">'
         f'<span style="width:16px;height:16px;border-radius:4px;background:{c};border:1px solid #555"></span>{html.escape(l)}</span>'
