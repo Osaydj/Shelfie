@@ -621,8 +621,6 @@ def check_listing(img: Image.Image, rules: str = "amazon", box: tuple | None = N
                        + ("" if fill >= 0.845 else " Make it bigger (Shelfie's Amazon preset does this).")})
     margin = 2
     clipped = x0 <= margin or y0 <= margin or x1 >= W - margin or y1 >= H - margin
-    if rules == "amazon" and fill >= 0.98:
-        clipped = clipped and fill > 1.0
     checks.append({"name": "Whole product visible", "ok": not clipped,
                    "detail": "Nothing touches the edge." if not clipped else "The product touches the edge and may be cut off."})
     return checks

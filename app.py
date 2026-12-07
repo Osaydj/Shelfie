@@ -677,7 +677,11 @@ def tool_checker() -> None:
         if data is None:
             continue
         img = original_image(data)
-        checks = core.check_listing(img, rules)
+        box = None
+        if get_cutout(data):   # find the real product with the AI cutout, not just "anything that isn't white"
+            m = mask_image(data).point(lambda v: 255 if v > 32 else 0)
+            box = m.getbbox()
+        checks = core.check_listing(img, rules, box)
         passed = all(c["ok"] for c in checks)
         st.markdown(f'<div class="sf-label">{html.escape(up.name)} · {"PASSES" if passed else "NEEDS A FIX"}</div>', unsafe_allow_html=True)
         c1, c2, c3 = st.columns([1, 1.4, 1], gap="large")
